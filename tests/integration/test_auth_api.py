@@ -6,52 +6,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.security import create_access_token
 from app.models.user import User, UserRole
+from tests.integration.api_helpers import PASSWORD, bearer, login, register, set_user
 
 pytestmark = pytest.mark.integration
-
-PASSWORD = "correct-horse-battery-staple"
-
-
-async def register(
-    client: AsyncClient, email: str = "alice@example.com", password: str = PASSWORD
-) -> dict[str, object]:
-    response = await client.post(
-        "/api/v1/auth/register",
-        json={"email": email, "password": password, "full_name": "Alice Smith"},
-    )
-    assert response.status_code == 201, response.text
-    body: dict[str, object] = response.json()
-    return body
-
-
-async def login(
-    client: AsyncClient, email: str = "alice@example.com", password: str = PASSWORD
-) -> str:
-    response = await client.post(
-        "/api/v1/auth/login", data={"username": email, "password": password}
-    )
-    assert response.status_code == 200, response.text
-    token: str = response.json()["access_token"]
-    return token
-
-
-def bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-async def set_user(
-    session_factory: async_sessionmaker[AsyncSession], email: str, **values: object
-) -> None:
-    async with session_factory() as session:
-        await session.execute(update(User).where(User.email == email).values(**values))
-        await session.commit()
-
 
 # ---------------------------------------------------------------- registration
 

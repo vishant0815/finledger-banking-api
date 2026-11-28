@@ -14,6 +14,7 @@ from app.core.security import TokenError, decode_access_token
 from app.db.session import get_db_session
 from app.models.user import User, UserRole
 from app.repositories.users import UserRepository
+from app.services.accounts import AccountService
 from app.services.auth import AuthService
 
 
@@ -31,6 +32,13 @@ def get_auth_service(session: DbSessionDep, settings: SettingsDep) -> AuthServic
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+def get_account_service(session: DbSessionDep, settings: SettingsDep) -> AccountService:
+    return AccountService(session, settings)
+
+
+AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
 
 # auto_error=False so missing tokens go through our own error envelope.
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)

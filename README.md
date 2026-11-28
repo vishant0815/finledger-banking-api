@@ -34,8 +34,8 @@ in real payment systems:
 | 1 | Project setup: FastAPI, config, logging, errors, Docker, CI | ✅ Done |
 | 2 | Database design: accounts, journals, postings, migrations | ✅ Done |
 | 3 | Authentication: JWT, registration, access control | ✅ Done |
-| 4 | Account management | ⏳ Next |
-| 5 | Double-entry ledger | |
+| 4 | Account management: open, balances, freeze/close, audit trail | ✅ Done |
+| 5 | Double-entry ledger service | ⏳ Next |
 | 6 | Money transfers: atomic, insufficient-funds checks | |
 | 7 | Idempotency keys | |
 | 8 | Concurrency control: row locking, race-condition tests | |
@@ -105,11 +105,14 @@ downgrade-then-upgrade round trip.
 
 ```mermaid
 erDiagram
+    users ||--o{ accounts : owns
     accounts ||--o{ postings : "is credited/debited by"
+    accounts ||--o{ account_events : "audit trail"
     journal_entries ||--|{ postings : "has 2+ legs"
 
     accounts {
         uuid id PK
+        uuid owner_id FK "null for system accounts"
         varchar name
         varchar type "customer | system"
         varchar status "active | frozen | closed"
@@ -158,6 +161,10 @@ the application and tries to break it.
 | No cross-currency postings | Composite foreign keys: posting currency = account currency = entry currency |
 | Money is exact | `NUMERIC(19,4)` end-to-end with Python `Decimal`; floats are never used |
 | Concurrent postings to one account serialise | The balance trigger's `UPDATE` takes a row lock; the CHECK sees the latest balance |
+| Customer accounts have an owner, system accounts don't | `CHECK ((type = 'customer') = (owner_id IS NOT NULL))` |
+| Closed accounts hold zero and can never receive money | `CHECK (status <> 'closed' OR balance = 0)`: any posting would change the balance |
+| Closing is final; type, currency and owner never change | Trigger on `accounts` updates |
+| Account audit trail can't be rewritten | Trigger rejects `UPDATE`/`DELETE` on `account_events` |
 
 Violations surface as named constraints (`journal_entry_balanced`, `ledger_append_only`,
 `balance_managed_by_ledger`, …), so the API layer can map them to precise error responses.
@@ -174,6 +181,13 @@ All endpoints are versioned under `/api/v1`.
 | `POST` | `/api/v1/auth/login` | none | OAuth2 password flow → JWT access token |
 | `GET` | `/api/v1/users/me` | bearer | The logged-in user |
 | `GET` | `/api/v1/users` | admin | List users (`limit`, `offset`) |
+| `POST` | `/api/v1/accounts` | bearer | Open an account in a supported currency |
+| `GET` | `/api/v1/accounts` | bearer | List your accounts with balances |
+| `GET` | `/api/v1/accounts/{id}` | owner / admin | One account and its balance |
+| `GET` | `/api/v1/accounts/{id}/events` | owner / admin | Audit trail: opened, frozen, unfrozen, closed |
+| `POST` | `/api/v1/accounts/{id}/freeze` | admin | Freeze, with a required reason |
+| `POST` | `/api/v1/accounts/{id}/unfreeze` | admin | Unfreeze, with a required reason |
+| `POST` | `/api/v1/accounts/{id}/close` | owner / admin | Close (balance must be zero; final) |
 
 Example:
 
@@ -199,6 +213,27 @@ Every error uses one envelope, and every response carries an `X-Request-ID` head
   }
 }
 ```
+
+## Accounts
+
+```mermaid
+stateDiagram-v2
+    [*] --> active: open (owner)
+    active --> frozen: freeze (admin, reason)
+    frozen --> active: unfreeze (admin, reason)
+    active --> closed: close (owner/admin, zero balance)
+    frozen --> closed: close (admin only, zero balance)
+    closed --> [*]
+```
+
+- Balances are returned as **decimal strings in the currency's minor units** (`"12.50"`,
+  JPY `"1200"`). Clients never receive a JSON number they could parse into a float.
+- **Privacy:** someone else's account returns the same `404` as one that doesn't exist, so
+  account IDs can't be probed (IDOR protection). Admins can view any account.
+- **Concurrency:** status changes lock the account row (`SELECT … FOR UPDATE`). Five
+  simultaneous close requests produce exactly one close and four `409`s (tested).
+- **Audit trail:** every lifecycle change records who did it, when and why, in an
+  append-only `account_events` table.
 
 ## Authentication
 
@@ -253,6 +288,7 @@ See [`.env.example`](.env.example).
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `5` / `10` | SQLAlchemy connection pool |
 | `JWT_SECRET_KEY` | *(required)* | ≥ 32 characters. The app refuses to start without it. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | Access token lifetime |
+| `SUPPORTED_CURRENCIES` | `["GBP","EUR","USD"]` | Currencies accounts can be opened in |
 
 ## Project structure
 
@@ -266,6 +302,7 @@ app/
 │       ├── router.py       # /api/v1 router
 │       └── endpoints/
 │           ├── auth.py     # register, login
+│           ├── accounts.py # open, list, view, freeze, unfreeze, close, events
 │           ├── users.py    # /users/me, admin user list
 │           └── health.py   # liveness & readiness
 ├── core/
@@ -273,19 +310,20 @@ app/
 │   ├── logging.py          # structlog setup (console locally, JSON in prod)
 │   ├── middleware.py       # request IDs + structured access log
 │   ├── security.py         # Argon2id hashing, JWT create/verify
+│   ├── money.py            # currency minor units, Decimal formatting
 │   └── exceptions.py       # domain errors + centralised handlers
 ├── db/
 │   ├── base.py             # declarative base, naming conventions, money type
 │   └── session.py          # async engine, session factory, DB ping
-├── models/                 # SQLAlchemy models: User, Account, JournalEntry, Posting
+├── models/                 # SQLAlchemy models: User, Account, AccountEvent, JournalEntry, Posting
 ├── repositories/           # data access (queries only, no business rules)
-├── services/               # business logic (auth; ledger next)
+├── services/               # business logic: auth, account lifecycle (ledger next)
 └── schemas/                # Pydantic request/response models
 migrations/                 # Alembic (async); versions/ holds schema + ledger triggers
 tests/
 ├── api/                    # HTTP-level tests
 ├── unit/                   # config and DB helper tests
-└── integration/            # real PostgreSQL: ledger rules, auth API, CLI, migrations
+└── integration/            # real PostgreSQL: ledger + account rules, auth & account APIs, CLI
 ```
 
 ## Design notes

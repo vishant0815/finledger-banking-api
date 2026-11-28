@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 
 import pytest
@@ -128,3 +129,18 @@ async def test_unhandled_exception_returns_generic_500(test_client: AsyncClient)
     assert error["message"] == "An unexpected error occurred."
     assert "hunter2" not in response.text
     assert response.headers[REQUEST_ID_HEADER] == error["request_id"]
+
+
+async def test_app_error_log_has_plain_int_status(
+    test_client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="finledger.errors"):
+        await test_client.get("/_test/conflict")
+
+    [event] = [
+        r.msg
+        for r in caplog.records
+        if isinstance(r.msg, dict) and r.msg.get("event") == "request.app_error"
+    ]
+    assert event["status_code"] == 409
+    assert type(event["status_code"]) is int
