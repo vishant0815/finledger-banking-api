@@ -102,7 +102,7 @@ def _error_response(
 
 async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     log = logger.error if exc.status_code >= 500 else logger.warning
-    log("request.app_error", code=exc.code, status_code=exc.status_code)
+    log("request.app_error", code=exc.code, status_code=int(exc.status_code))
     return _error_response(
         request,
         status_code=exc.status_code,
