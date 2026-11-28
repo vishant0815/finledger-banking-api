@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import Settings
 from app.main import create_app
 
-ALL_TABLES = "postings, journal_entries, accounts, users"
+ALL_TABLES = "account_events, postings, journal_entries, accounts, users"
 
 
 def run_in_thread[T](fn: Callable[..., T], *args: Any) -> T:
