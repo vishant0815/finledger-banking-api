@@ -3,11 +3,12 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 from app import __version__
+from app.core.money import CURRENCY_EXPONENTS
 
 Environment = Literal["local", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -54,6 +55,21 @@ class Settings(BaseSettings):
     jwt_issuer: str = "finledger-api"
     jwt_audience: str = "finledger-clients"
     access_token_expire_minutes: int = Field(default=15, ge=1, le=1440)
+
+    # --- Banking ---
+    # Currencies customers may open accounts in. Env format: '["GBP","EUR","USD"]'
+    supported_currencies: tuple[str, ...] = ("GBP", "EUR", "USD")
+
+    @field_validator("supported_currencies")
+    @classmethod
+    def validate_currencies(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        codes = tuple(code.upper() for code in value)
+        unknown = sorted(set(codes) - CURRENCY_EXPONENTS.keys())
+        if unknown:
+            raise ValueError(f"unknown currency codes: {', '.join(unknown)}")
+        if not codes:
+            raise ValueError("at least one currency must be supported")
+        return codes
 
     @property
     def database_url(self) -> URL:
